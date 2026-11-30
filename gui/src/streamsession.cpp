@@ -4,6 +4,7 @@
 #include <settings.h>
 #include <controllermanager.h>
 #include <farsideaudio.h>
+#include <farsidehaptics.h>
 
 #include <chiaki/base64.h>
 #include <chiaki/streamconnection.h>
@@ -1825,15 +1826,20 @@ void StreamSession::ConnectRumbleHaptics()
 	auto rumble_haptics_interval = RUMBLE_HAPTICS_PACKETS_PER_RUMBLE * 10;
 	auto rumble_haptics_timer = new QTimer(this);
 	connect(rumble_haptics_timer, &QTimer::timeout, this, [this]{
-		bool changed = false;
-		uint32_t strength = 0;
+		// Farside: left and right are kept apart all the way to the controller, see farsidehaptics.h.
+		uint32_t left = 0, right = 0;
 		for(size_t i = 0; i < RUMBLE_HAPTICS_PACKETS_PER_RUMBLE; i++)
 		{
-			if(!rumble_haptics.isEmpty())
-				strength += rumble_haptics.dequeue();
+			if(rumble_haptics.isEmpty())
+				break;
+			const QPair<uint16_t, uint16_t> sides = rumble_haptics.dequeue();
+			left += sides.first;
+			right += sides.second;
 		}
-		strength /= RUMBLE_HAPTICS_PACKETS_PER_RUMBLE;
-		QMetaObject::invokeMethod(this, [this, strength]() {
+		left /= RUMBLE_HAPTICS_PACKETS_PER_RUMBLE;
+		right /= RUMBLE_HAPTICS_PACKETS_PER_RUMBLE;
+		const uint32_t strength = left > right ? left : right;
+		QMetaObject::invokeMethod(this, [this, left, right, strength]() {
 			for(auto controller : controllers)
 			{
 #if CHIAKI_GUI_ENABLE_STEAMDECK_NATIVE
@@ -1844,7 +1850,7 @@ void StreamSession::ConnectRumbleHaptics()
 					continue;
 
 				if(strength > 0 || rumble_haptics_on)
-					controller->SetHapticRumble(strength, strength);
+					controller->SetHapticRumble((uint16_t)left, (uint16_t)right);
 			}
 		});
 		rumble_haptics_on = strength > 0 ? true : false;
@@ -1853,11 +1859,11 @@ void StreamSession::ConnectRumbleHaptics()
 	rumble_haptics_connected = true;
 }
 
-void StreamSession::QueueRumbleHaptics(uint16_t strength)
+void StreamSession::QueueRumbleHaptics(uint16_t left, uint16_t right)
 {
 	if(!rumble_haptics_connected)
 		return;
-	rumble_haptics.enqueue(strength);
+	rumble_haptics.enqueue(qMakePair(left, right));
 }
 
 void StreamSession::ConnectHaptics()
@@ -2313,63 +2319,19 @@ void StreamSession::PushHapticsFrame(uint8_t *buf, size_t buf_size)
 #endif
 	if((rumble_haptics_intensity != RumbleHapticsIntensity::Off) && haptics_output == 0)
 	{
-		int16_t amplitudel = 0, amplituder = 0;
-		uint32_t suml = 0, sumr = 0;
-		const size_t sample_size = 2 * sizeof(int16_t); // stereo samples
-
-		size_t buf_count = buf_size / sample_size;
-		for (size_t i = 0; i < buf_count; i++){
-			size_t cur = i * sample_size;
-
-			memcpy(&amplitudel, buf + cur, sizeof(int16_t));
-			memcpy(&amplituder, buf + cur + sizeof(int16_t), sizeof(int16_t));
-			suml += static_cast<uint32_t>(qFabs(amplitudel)) * 2;
-			sumr += static_cast<uint32_t>(qFabs(amplituder)) * 2;
-		}
-		uint32_t temp_left = (suml / buf_count);
-		uint32_t temp_right = (sumr / buf_count);
-		uint16_t original_strength = (temp_left > temp_right) ? temp_left : temp_right;
-		uint16_t left = 0;
-		uint16_t right = 0;
-		temp_left = (temp_left > HAPTIC_RUMBLE_MIN_STRENGTH) ? temp_left : 0;
-		temp_right = (temp_right > HAPTIC_RUMBLE_MIN_STRENGTH) ? temp_right : 0;
-		if(temp_left == 0 && temp_right == 0)
-			return;
+		unsigned times = 1, over = 1;
 		switch(rumble_haptics_intensity)
 		{
-			case RumbleHapticsIntensity::VeryWeak:
-				left = temp_left / 5;
-				right = temp_right / 5;
-				break;
-			case RumbleHapticsIntensity::Weak:
-				left = temp_left / 2;
-				right = temp_right / 2;
-				break;
-			case RumbleHapticsIntensity::Normal:
-				left = temp_left;
-				right = temp_right;
-				break;
-			case RumbleHapticsIntensity::Strong:
-				temp_left *= 2;
-				temp_right *= 2;
-				left = (temp_left > UINT16_MAX) ? UINT16_MAX : temp_left;
-				right = (temp_right > UINT16_MAX) ? UINT16_MAX : temp_right;
-				break;
-			case RumbleHapticsIntensity::VeryStrong:
-				temp_left *= 5;
-				temp_right *= 5;
-				left = (temp_left > UINT16_MAX) ? UINT16_MAX : temp_left;
-				right = (temp_right > UINT16_MAX) ? UINT16_MAX : temp_right;
-				break;
-			default:
-				left = temp_left;
-				right = temp_right;
-				break;
+			case RumbleHapticsIntensity::VeryWeak: over = 5; break;
+			case RumbleHapticsIntensity::Weak: over = 2; break;
+			case RumbleHapticsIntensity::Strong: times = 2; break;
+			case RumbleHapticsIntensity::VeryStrong: times = 5; break;
+			default: break;
 		}
-		// Set minimum rumble value if above rumble min for controllers that shift up to 9 bits when rumbling
-		left = ((left > 0 && left < (1 << 9)) ? (1 << 9) : left);
-		right = ((right > 0 && right < (1 << 9)) ? (1 << 9) : right);
-		uint16_t strength = (left > right) ? left : right;
+		uint16_t left = 0, right = 0;
+		Farside::hapticRumble(buf, buf_size, times, over, HAPTIC_RUMBLE_MIN_STRENGTH, left, right);
+		if(left == 0 && right == 0)
+			return;
 		bool send_rumble_haptics = false;
 		for(auto controller : controllers)
 		{
@@ -2382,7 +2344,7 @@ void StreamSession::PushHapticsFrame(uint8_t *buf, size_t buf_size)
 			send_rumble_haptics = true;
 		}
 		if(send_rumble_haptics)
-			emit RumbleHapticPushed(strength);
+			emit RumbleHapticPushed(left, right);
 		return;
 	}
 	if(haptics_output == 0)

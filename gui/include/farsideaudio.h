@@ -122,7 +122,7 @@ inline void audioResample(const int16_t *in, size_t n_in, int16_t *out, size_t n
 	}
 }
 
-// 0 = pass, otherwise the number of the first failing check (70 to 83).
+// 0 = pass, otherwise the number of the first failing check (70 to 79, 86 to 89).
 inline int selfTestAudio()
 {
 	const size_t ms = 48 * 4; // stereo, 16 bit
@@ -210,34 +210,34 @@ inline int selfTestAudio()
 				return 79;
 		}
 	}
-	// 80: the whole of it: 90 ms wait at the start; after a minute it is what the line needs, at most 6 ms more.
+	// 86: the whole of it: 90 ms wait at the start; after a minute it is what the line needs, at most 6 ms more.
 	{
 		AudioPace pace;
 		double waiting = 90;
 		for(int i = 0; i < 6000; i++)
 			waiting -= pace.frame((unsigned)waiting, 10) / 48.0;
 		if(waiting < pace.needMs() || waiting > pace.needMs() + 6)
-			return 80;
+			return 86;
 	}
-	// 81: the first second of a stream is its start, not the line: a late frame there does not count.
+	// 87: the first second of a stream is its start, not the line: a late frame there does not count.
 	// (Seen 2026-11-24: 136 ms at the start kept 140 ms of sound waiting for the whole test.)
 	{
 		AudioPace pace;
 		pace.frame(0, 0);
 		pace.frame(0, 136);
 		if(pace.needMs() != 25)
-			return 81;
+			return 87;
 	}
-	// 82: a stall is not what the line needs: after half a second without sound, 100 ms at most.
+	// 88: a stall is not what the line needs: after half a second without sound, 100 ms at most.
 	{
 		AudioPace pace;
 		for(int i = 0; i < 100; i++)
 			pace.frame(60, 10);
 		pace.frame(60, 500);
 		if(pace.needMs() != 100)
-			return 82;
+			return 88;
 	}
-	// 83: what the pace keeps waiting is never left out as "too old", whatever the line needs.
+	// 89: what the pace keeps waiting is never left out as "too old", whatever the line needs.
 	// (Seen 2026-11-24: the pace kept 135 ms, the other rule cut at 140: 80 ms of sound gone every 30 s.)
 	for(unsigned gap = 10; gap <= 600; gap += 10)
 	{
@@ -249,7 +249,7 @@ inline int selfTestAudio()
 		// need waits when a frame comes; the pace lets 5 ms more be, the player's own go is 10 ms, the
 		// frame 10 ms, and frames may come three at once: 50 ms over need is nothing unusual.
 		if(audioRingKeep((size_t)need * ms, 50 * ms, audioUsual(need, 4), 4) != 50 * ms)
-			return 83;
+			return 89;
 	}
 	return 0;
 }
